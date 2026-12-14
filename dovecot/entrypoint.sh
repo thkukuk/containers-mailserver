@@ -97,8 +97,10 @@ setup_vmail_user() {
 	chown vmail:vmail /var/spool/vmail
 	chmod 775 /var/spool/vmail
 
-	sed -i -e "s|^#mail_uid =.*|mail_uid = vmail|g" /etc/dovecot/conf.d/10-mail.conf
-	sed -i -e "s|^#mail_gid =.*|mail_gid = vmail|g" /etc/dovecot/conf.d/10-mail.conf
+	cat << 'EOT' >> /etc/dovecot/conf.d/10-mail.conf
+mail_uid = vmail
+mail_gid = vmail
+EOT
     else
 	if [ ! -d /var/spool/vmail ]; then
             mkdir -p /var/spool/vmail
@@ -114,29 +116,61 @@ setup_default_config() {
 
     [ -z "$(ls -A /etc/dovecot)" ] || return
 
-    # Only continue
-    cp -a /usr/share/dovecot/example-config/* /etc/dovecot/
+    # Dovecot >= 2.4 no longer ships /usr/share/dovecot/example-config: the
+    # configuration syntax changed completely (global settings + named
+    # filter blocks instead of conf.d/*.conf files full of commented-out
+    # defaults), so the full set of snippets needed is generated here
+    # instead of being copied from a template and patched with sed.
 
-    sed -i -e 's|^#log_path =.*|log_path = /dev/stderr|g' /etc/dovecot/conf.d/10-logging.conf
-    sed -i -e 's|^#auth_verbose =.*|auth_verbose = yes|g' /etc/dovecot/conf.d/10-logging.conf
+    mkdir -p /etc/dovecot/conf.d
+
+    cat << 'EOT' > /etc/dovecot/dovecot.conf
+dovecot_config_version = 2.4.0
+dovecot_storage_version = 2.4.0
+
+!include conf.d/*.conf
+EOT
+
+    cat << 'EOT' > /etc/dovecot/conf.d/10-logging.conf
+log_path = /dev/stderr
+auth_verbose = yes
+EOT
 
     if [ "${DEBUG}" = "1" ]; then
-	# Enable some debug informations in conf.d/10-logging.conf
-	sed -i -e 's|^#auth_debug =.*|auth_debug = yes|g' /etc/dovecot/conf.d/10-logging.conf
-	sed -i -e 's|^#mail_debug =.*|mail_debug = yes|g' /etc/dovecot/conf.d/10-logging.conf
-	sed -i -e 's|^#verbose_ssl =.*|verbose_ssl = yes|g' /etc/dovecot/conf.d/10-logging.conf
+	cat << 'EOT' >> /etc/dovecot/conf.d/10-logging.conf
+log_debug = category=auth
+mail_debug = yes
+EOT
     fi
 
-    # Don't allow plaintext authentication
-    sed -i -e 's|^#disable_plaintext_auth =.*|disable_plaintext_auth = yes|g' /etc/dovecot/conf.d/10-auth.conf
+    cat << 'EOT' > /etc/dovecot/conf.d/10-auth.conf
+# Don't allow plaintext authentication unless the connection is secured.
+auth_allow_cleartext = no
+EOT
 
-    # Where to find the mailfolders and which uid/gid to use
-    echo "mail_home=/var/spool/vmail/%n" >> /etc/dovecot/conf.d/10-mail.conf
-    sed -i -e 's|^#mail_location =.*|mail_location = maildir:~/Maildir|g' /etc/dovecot/conf.d/10-mail.conf
+    if [ "${USE_LDAP}" != "1" ]; then
+	cat << 'EOT' >> /etc/dovecot/conf.d/10-auth.conf
 
-    echo -e "#default_process_limit = 100\n#default_client_limit = 1000\n" > /etc/dovecot/conf.d/10-master.conf
+passdb pam {
+  service_name = dovecot
+}
+
+userdb passwd {
+}
+EOT
+    fi
+
+    # Where to find the mailfolders and which uid/gid to use.
+    # mail_uid/mail_gid are appended by setup_vmail_user().
+    cat << 'EOT' > /etc/dovecot/conf.d/10-mail.conf
+mail_driver = maildir
+mail_path = ~/Maildir
+mail_home = /var/spool/vmail/%{user | username}
+EOT
 
     local PROTOCOLS=""
+    : > /etc/dovecot/conf.d/10-master.conf
+
     if [ "${ENABLE_IMAP}" = "1" ]; then
 	PROTOCOLS="imap ${PROTOCOLS}"
 	cat << 'EOT' >> /etc/dovecot/conf.d/10-master.conf
@@ -187,31 +221,34 @@ EOT
 	    cat << 'EOT' > /etc/dovecot/conf.d/20-lmtp.conf
 protocol lmtp {
   #mail_fsync = optimized
-  mail_plugins = $mail_plugins sieve
+  mail_plugins = sieve
 }
 EOT
-	    sed -i -e 's|sieve =.*|sieve = file:/var/spool/vmail/%n/sieve;active=/var/spool/vmail/%n/.dovecot.sieve|g' /etc/dovecot/conf.d/90-sieve.conf
+	    cat << 'EOT' > /etc/dovecot/conf.d/90-sieve.conf
+plugin {
+  sieve = file:~/sieve;active=~/.dovecot.sieve
+}
+EOT
 
 	    if [ "${ENABLE_MANAGESIEVE}" = "1" ]; then
+		PROTOCOLS="sieve ${PROTOCOLS}"
 		cat << 'EOT' > /etc/dovecot/conf.d/20-managesieve.conf
-protocols = $protocols sieve
-
 service managesieve-login {
   inet_listener sieve {
     port = 4190
   }
 
   # Number of connections to handle before starting a new process. Typically
-  # the only useful values are 0 (unlimited) or 1. 1 is more secure, but 0
-  # is faster. <doc/wiki/LoginProcess.txt>
-  service_count = 1
+  # the only useful values are "unlimited" or 1. 1 is more secure, but
+  # "unlimited" is faster. <doc/wiki/LoginProcess.txt>
+  service_restart_request_count = 1
 }
 EOT
 	    fi
 	fi
     fi
 
-    sed -i -e "s|^#protocols =.*|protocols = ${PROTOCOLS}|g" /etc/dovecot/dovecot.conf
+    echo "protocols = ${PROTOCOLS}" >> /etc/dovecot/conf.d/10-master.conf
 }
 
 setup_ldap() {
@@ -219,28 +256,48 @@ setup_ldap() {
 
     echo "Configure LDAP..."
 
-    # Disable enabled auth includes and add ldap
-    sed -i -e 's|^!include\(.*\)|#!include\1|g' /etc/dovecot/conf.d/10-auth.conf
-    echo "!include auth-ldap.conf.ext" >> /etc/dovecot/conf.d/10-auth.conf
-
-    sed -i -e "s|^#hosts =.*|hosts = ${LDAP_HOSTS}|g" /etc/dovecot/dovecot-ldap.conf.ext
-    sed -i -e "s|^base =.*|base = ${LDAP_BASE_DN}|g" /etc/dovecot/dovecot-ldap.conf.ext
-    sed -i -e 's|^#ldap_version =.*|ldap_version = 3|g' /etc/dovecot/dovecot-ldap.conf.ext
-    sed -i -e "s|^#dn =.*|dn = ${LDAP_BIND_DN}|g" /etc/dovecot/dovecot-ldap.conf.ext
     file_env LDAP_BIND_PASSWORD
-    sed -i -e "s|^#dnpass =.*|dnpass = ${LDAP_BIND_PASSWORD}|g" /etc/dovecot/dovecot-ldap.conf.ext
-    sed -i -e 's|^#auth_bind =.*|auth_bind = yes|g' /etc/dovecot/dovecot-ldap.conf.ext
-    sed -i -e "s|^#auth_bind_userdn =.*|auth_bind_userdn = uid=%u,${LDAP_BASE_DN}|g" /etc/dovecot/dovecot-ldap.conf.ext
-    sed -i -e 's|^#scope =.*|scope = subtree|g' /etc/dovecot/dovecot-ldap.conf.ext
-    sed -i -e 's|^#user_attrs =.*|user_attrs = uidNumber=uid,gidNumber=gid|g' /etc/dovecot/dovecot-ldap.conf.ext
-    sed -i -e 's/^#user_filter =.*/user_filter = (\&(objectClass=posixAccount)(|(uid=%u)(maildrop=%u)))/g' /etc/dovecot/dovecot-ldap.conf.ext
+
+    local LDAP_URIS=""
+    for host in ${LDAP_HOSTS}; do
+	case "$host" in
+	    *://*) LDAP_URIS="${LDAP_URIS}${host} " ;;
+	    *) LDAP_URIS="${LDAP_URIS}ldap://${host} " ;;
+	esac
+    done
+
+    cat << EOT > /etc/dovecot/conf.d/10-ldap.conf
+ldap_uris = ${LDAP_URIS% }
+ldap_version = 3
+ldap_base = ${LDAP_BASE_DN}
+ldap_scope = subtree
+ldap_auth_dn = ${LDAP_BIND_DN}
+ldap_auth_dn_password = ${LDAP_BIND_PASSWORD}
+EOT
+
     if [ "${LDAP_USE_TLS}" = "1" ]; then
-	sed -i -e 's|^#tls =.*|tls = yes|g' /etc/dovecot/dovecot-ldap.conf.ext
+	echo "ldap_starttls = yes" >> /etc/dovecot/conf.d/10-ldap.conf
 	if [ -n "${LDAP_TLS_CA_CRT}" ]; then
-	    sed -i -e "s|^#tls_ca_cert_file =.*|tls_ca_cert_file = ${LDAP_TLS_CA_CRT}|g" /etc/dovecot/dovecot-ldap.conf.ext
+	    echo "ssl_client_ca_file = ${LDAP_TLS_CA_CRT}" >> /etc/dovecot/conf.d/10-ldap.conf
 	fi
     fi
-# XXX tls_require_cert = hard
+
+    cat << EOT >> /etc/dovecot/conf.d/10-ldap.conf
+
+passdb ldap {
+  bind = yes
+  bind_userdn = uid=%{user},${LDAP_BASE_DN}
+}
+
+userdb ldap {
+  filter = (&(objectClass=posixAccount)(|(uid=%{user})(maildrop=%{user})))
+  fields {
+    uid = %{ldap:uidNumber}
+    gid = %{ldap:gidNumber}
+  }
+}
+EOT
+# XXX ssl_client_require_valid_cert = yes
 }
 
 function setup_tls() {
@@ -263,17 +320,17 @@ function setup_tls() {
         chmod 600 "${DOVECOT_TLS_DH_PARAM}"
     fi
 
-    sed -i -e "s|^ssl_cipher_list =.*|ssl_cipher_list = ${DOVECOT_TLS_CIPHER_SUITE}|g" /etc/dovecot/conf.d/10-ssl.conf
-    sed -i -e 's|^ssl_prefer_server_ciphers =.*|ssl_prefer_server_ciphers = yes|g' /etc/dovecot/conf.d/10-ssl.conf
-    sed -i -e "s|^#ssl_cert =.*|ssl_cert = <${DOVECOT_TLS_CRT}|g" /etc/dovecot/conf.d/10-ssl.conf
-    sed -i -e "s|^#ssl_key =.*|ssl_key = <${DOVECOT_TLS_KEY}|g" /etc/dovecot/conf.d/10-ssl.conf
-    sed -i -e "s|^#ssl_dh =.*|ssl_dh = <${DOVECOT_TLS_DH_PARAM}|g" /etc/dovecot/conf.d/10-ssl.conf
+    local SSL_MODE="yes"
+    [ "${DOVECOT_TLS_ENFORCE}" = "1" ] && SSL_MODE="required"
 
-    # Enforce TLS
-    if [ "${DOVECOT_TLS_ENFORCE}" = "1" ]; then
-        echo "Enforce TLS..."
-	sed -i -e 's|^#ssl =.*|ssl = required|g' /etc/dovecot/conf.d/10-ssl.conf
-    fi
+    cat << EOT > /etc/dovecot/conf.d/10-ssl.conf
+ssl = ${SSL_MODE}
+ssl_cipher_list = ${DOVECOT_TLS_CIPHER_SUITE}
+ssl_server_prefer_ciphers = client
+ssl_server_cert_file = ${DOVECOT_TLS_CRT}
+ssl_server_key_file = ${DOVECOT_TLS_KEY}
+ssl_server_dh_file = ${DOVECOT_TLS_DH_PARAM}
+EOT
 }
 
 ###
