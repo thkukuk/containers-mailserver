@@ -4,4 +4,5 @@ delete: olcAccess
 -
 add: olcAccess
 olcAccess: to attrs=userPassword by self =xw by anonymous auth by * none
-olcAccess: to dn.subtree="ou=mail,@LDAP_BASE_DN@" by dn.base="cn=mailAccountReader,ou=Manager,@LDAP_BASE_DN@" read by * none
+olcAccess: to dn.subtree="ou=mail,@LDAP_BASE_DN@" by dn.base="cn=mailAccountReader,ou=Manager,@LDAP_BASE_DN@" read by self read by * none
+olcAccess: to * by self read by * none
