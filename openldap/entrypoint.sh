@@ -54,48 +54,27 @@ setup_timezone() {
 init_ldap_url() {
     test -n "${LDAP_URL}" && return
 
-
-    if [ -n "${OPENLDAP_START_LDAP}" ]; then
-	case "$OPENLDAP_START_LDAP" in
-            [Yy][Ee][Ss])
-		if [ -n "$OPENLDAP_LDAP_INTERFACES" ]
-		then
-                    for iface in $OPENLDAP_LDAP_INTERFACES ;do
-			LDAP_URL="$LDAP_URL ldap://$iface"
-                    done
-		else
-                    LDAP_URL="ldap:///"
-		fi
-		;;
-	esac
-    else
-	local FQDN
-	FQDN="$(/bin/hostname -f)"
-	LDAP_URL="ldap://$FQDN:$LDAP_PORT"
-    fi
+    case "${OPENLDAP_START_LDAP:-yes}" in
+	[Nn][Oo])
+	    LDAP_URL=""
+	    ;;
+	*)
+	    LDAP_URL="ldap://:${LDAP_PORT}/"
+	    ;;
+    esac
 }
 
 init_ldaps_url() {
     test -n "${LDAPS_URL}" && return
 
-    if [ -n "${OPENLDAP_START_LDAPS}" ]; then
-	case "$OPENLDAP_START_LDAPS" in
-            [Yy][Ee][Ss])
-		if [ -n "$OPENLDAP_LDAP_INTERFACES" ]
-		then
-                    for iface in $OPENLDAP_LDAPS_INTERFACES ;do
-			LDAPS_URL="$LDAPS_URL ldaps://$iface"
-                    done
-		else
-                    LDAPS_URL="ldaps:///"
-		fi
-		;;
-	esac
-    else
-	local FQDN
-	FQDN="$(/bin/hostname -f)"
-	LDAPS_URL="ldaps://$FQDN:$LDAPS_PORT"
-    fi
+    case "${OPENLDAP_START_LDAPS:-yes}" in
+	[Nn][Oo])
+	    LDAPS_URL=""
+	    ;;
+	*)
+	    LDAPS_URL="ldaps://:${LDAPS_PORT}/"
+	    ;;
+    esac
 }
 
 setup_ldap_uidgid() {
