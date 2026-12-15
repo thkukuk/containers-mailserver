@@ -116,10 +116,10 @@ init_slapd() {
 
     CNT_VAR="$(ls /var/lib/ldap)"
     CNT_ETC="$(ls /etc/openldap/slapd.d)"
-    # Do nothing if we have a config file or a database
-    if [ -n "${CNT_VAR}" ] && [ -n "$CNT_ETC" ]; then
-	return
-    elif [ -z "${CNT_VAR}" ] && [ -n "$CNT_ETC" ]; then
+    # Both present or both empty is fine; one without the other means a
+    # previous init was interrupted in a way these directories alone can't
+    # recover from.
+    if [ -z "${CNT_VAR}" ] && [ -n "$CNT_ETC" ]; then
 	 echo "ERROR: the database directory (/var/lib/ldap) is empty but not the config directory (/etc/openldap/slapd.d)" >&2
 	 exit 1
     elif [ -n "${CNT_VAR}" ] && [ -z "$CNT_ETC" ]; then
@@ -295,6 +295,34 @@ init_slapd() {
 	while [ -e /proc/"$SLAPD_PID" ]; do sleep 1; done # wait until slapd is terminated
     }
 
+    get_ldap_base_dn
+
+    if [ -n "${CNT_VAR}" ] && [ -n "$CNT_ETC" ]; then
+	# Config and database already exist. A container interrupted between
+	# init_slapd_d() (writes the suffix into cn=config) and
+	# create_new_directory() (populates the base entry) leaves both
+	# directories looking initialized here forever: slapadd opens
+	# /var/lib/ldap's mdb files as soon as the backend is configured,
+	# before any entry is written. Detect that split state offline and
+	# repair only the missing base entry; everything else is untouched.
+	if slapcat -F "${SLAPD_CONF}" -b "${LDAP_BASE_DN}" 2>/dev/null | grep -q .; then
+	    return
+	fi
+
+	echo "Base entry ${LDAP_BASE_DN} is missing from an existing database, recreating it..." >&2
+
+	file_env 'LDAP_ADMIN_PASSWORD'
+	if [ -z "${LDAP_ADMIN_PASSWORD}" ]; then
+	    echo "LDAP admin password (LDAP_ADMIN_PASSWORD) not set, cannot recreate the missing base entry!" >&2
+	    exit 1
+	fi
+
+	create_new_directory
+	chown -R ldap:ldap "${SLAPD_CONF}"
+	chown -R ldap:ldap /var/lib/ldap
+	return
+    fi
+
     echo "Database and config directory are empty..."
     echo "Init new ldap server..."
 
@@ -309,7 +337,6 @@ init_slapd() {
 	exit 1
     fi
 
-    get_ldap_base_dn
     init_slapd_d
     create_new_directory
     chown -R ldap:ldap "${SLAPD_CONF}"
