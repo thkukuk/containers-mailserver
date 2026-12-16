@@ -289,6 +289,9 @@ EOT
 passdb ldap {
   bind = yes
   bind_userdn = uid=%{user},${LDAP_BASE_DN}
+  # Unused when bind_userdn is set, but dovecot still requires a non-empty
+  # filter to pass its config validation.
+  filter = (&(objectClass=posixAccount)(uid=%{user}))
 }
 
 userdb ldap {
