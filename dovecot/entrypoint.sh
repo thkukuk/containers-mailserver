@@ -225,9 +225,7 @@ protocol lmtp {
 }
 EOT
 	    cat << 'EOT' > /etc/dovecot/conf.d/90-sieve.conf
-plugin {
-  sieve = file:~/sieve;active=~/.dovecot.sieve
-}
+sieve = file:~/sieve;active=~/.dovecot.sieve
 EOT
 
 	    if [ "${ENABLE_MANAGESIEVE}" = "1" ]; then
