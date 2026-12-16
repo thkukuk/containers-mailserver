@@ -132,12 +132,15 @@ dovecot_storage_version = 2.4.0
 EOT
 
     cat << 'EOT' > /etc/dovecot/conf.d/10-logging.conf
+# Errors/warnings/fatals go to stderr, informational messages to stdout.
 log_path = /dev/stderr
+info_log_path = /dev/stdout
 auth_verbose = yes
 EOT
 
     if [ "${DEBUG}" = "1" ]; then
 	cat << 'EOT' >> /etc/dovecot/conf.d/10-logging.conf
+debug_log_path = /dev/stdout
 log_debug = category=auth
 mail_debug = yes
 EOT
