@@ -97,9 +97,11 @@ podman run -v /srv/openldap/certs:/etc/openldap/certs:Z \
        -d registry.opensuse.org/opensuse/openldap:latest
 ```
 
-The variables `LDAP_TLS_CA_CRT`, `LDAP_TLS_CRT` and `LDAP_TLS_KEY` are stored
-during the first start of the container in the LDAP configuration. Changes to
-the variables on further starts will have no affect.
+The variables `LDAP_TLS_CA_CRT`, `LDAP_TLS_CRT`, `LDAP_TLS_KEY`,
+`LDAP_TLS_DH_PARAM`, `LDAP_TLS_CIPHER_SUITE` and `LDAP_TLS_VERIFY_CLIENT` are
+written into the LDAP configuration at every start of the container, so changed
+paths or settings take effect after a restart. Renewed certificates are
+picked up the same way.
 
 An example with certificates from `Let's Encrypt`:
 

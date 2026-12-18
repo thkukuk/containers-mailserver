@@ -26,7 +26,7 @@ LDAP_BASE_DN=${LDAP_BASE_DN:-""}
 # TLS
 LDAP_TLS=${LDAP_TLS:-"1"}
 LDAP_TLS_CA_CRT=${LDAP_TLS_CA_CRT:-"/etc/openldap/certs/openldap-ca.crt"}
-LDAP_TLS_CA_KEY=${LDAP_TLS_CA_KEA:-"/etc/openldap/certs/openldap-ca.key"}
+LDAP_TLS_CA_KEY=${LDAP_TLS_CA_KEY:-"/etc/openldap/certs/openldap-ca.key"}
 LDAP_TLS_CRT=${LDAP_TLS_CRT:-"/etc/openldap/certs/tls.crt"}
 LDAP_TLS_KEY=${LDAP_TLS_KEY:-"/etc/openldap/certs/tls.key"}
 LDAP_TLS_DH_PARAM=${LDAP_TLS_DH_PARAM:-"/etc/openldap/certs/dhparam.pem"}
@@ -247,54 +247,6 @@ init_slapd() {
 	fi
     }
 
-    function setup_tls() {
-
-	if [ "${LDAP_TLS}" != "1" ]; then
-	    return
-	fi
-
-	echo "Add TLS config..."
-
-	mkdir -p /etc/openldap/certs
-	/common-scripts/ssl-helper "$LDAP_TLS_CRT" "$LDAP_TLS_KEY" "$LDAP_TLS_CA_CRT" "$LDAP_TLS_CA_KEY"
-	# make sure slapd is allowed to read it the files
-	chown ldap:ldap "$LDAP_TLS_CRT" "$LDAP_TLS_KEY"
-
-	# create DHParamFile if not found
-	if [ ! -f "${LDAP_TLS_DH_PARAM}" ]; then
-	    openssl genpkey -genparam -algorithm DH \
-		    -out "${LDAP_TLS_DH_PARAM}" \
-		    -pkeyopt dh_paramgen_prime_len:2048
-
-            chmod 600 "${LDAP_TLS_DH_PARAM}"
-            chown ldap:ldap "${LDAP_TLS_DH_PARAM}"
-	fi
-
-	# adapt tls ldif
-	sed -i "s|@LDAP_TLS_CA_CRT_PATH@|${LDAP_TLS_CA_CRT}|g" /entrypoint/tls/enable.ldif
-	sed -i "s|@LDAP_TLS_CRT_PATH@|${LDAP_TLS_CRT}|g" /entrypoint/tls/enable.ldif
-	sed -i "s|@LDAP_TLS_KEY_PATH@|${LDAP_TLS_KEY}|g" /entrypoint/tls/enable.ldif
-	sed -i "s|@LDAP_TLS_DH_PARAM_PATH@|${LDAP_TLS_DH_PARAM}|g" /entrypoint/tls/enable.ldif
-
-	sed -i "s|@LDAP_TLS_CIPHER_SUITE@|${LDAP_TLS_CIPHER_SUITE}|g" /entrypoint/tls/enable.ldif
-	sed -i "s|@LDAP_TLS_VERIFY_CLIENT@|${LDAP_TLS_VERIFY_CLIENT}|g" /entrypoint/tls/enable.ldif
-
-	ldapmodify -Y EXTERNAL -Q -H ldapi:/// -f /entrypoint/tls/enable.ldif
-
-	# enforce TLS
-	if [ "${LDAP_TLS_ENFORCE}" = "1" ]; then
-            echo "Enforce TLS..."
-            ldapmodify -Y EXTERNAL -Q -H ldapi:/// -f /entrypoint/tls/enforce-enable.ldif
-	fi
-
-	# stop OpenLDAP
-	echo "Stopping temporary OpenLDAP slapd daemon..."
-
-	SLAPD_PID=$(cat /run/slapd/slapd.pid)
-	kill -15 "$SLAPD_PID"
-	while [ -e /proc/"$SLAPD_PID" ]; do sleep 1; done # wait until slapd is terminated
-    }
-
     get_ldap_base_dn
 
     if [ -n "${CNT_VAR}" ] && [ -n "$CNT_ETC" ]; then
@@ -424,8 +376,66 @@ init_slapd() {
 	    adjust_ldif_file "$f"
     	done
     fi
-    # Check or create certificates
-    setup_tls
+
+    # stop OpenLDAP
+    echo "Stopping temporary OpenLDAP slapd daemon..."
+
+    SLAPD_PID=$(cat /run/slapd/slapd.pid)
+    kill -15 "$SLAPD_PID"
+    while [ -e /proc/"$SLAPD_PID" ]; do sleep 1; done # wait until slapd is terminated
+}
+
+# Check or create certificates and (re)write the TLS settings into cn=config.
+# Runs at every start, so changed certificate paths or renewed certificates
+# are picked up. slapd must not run: the config is modified offline, because
+# slapd refuses to start if the TLS files configured in cn=config are gone.
+setup_tls() {
+    local tlsldif failed
+
+    if [ "${LDAP_TLS}" != "1" ]; then
+	return
+    fi
+
+    echo "Check TLS certificates and update TLS config..."
+
+    mkdir -p /etc/openldap/certs
+    /common-scripts/ssl-helper "$LDAP_TLS_CRT" "$LDAP_TLS_KEY" "$LDAP_TLS_CA_CRT" "$LDAP_TLS_CA_KEY"
+    # make sure slapd is allowed to read the files
+    chown ldap:ldap "$LDAP_TLS_CRT" "$LDAP_TLS_KEY"
+
+    # create DHParamFile if not found
+    if [ ! -f "${LDAP_TLS_DH_PARAM}" ]; then
+	openssl genpkey -genparam -algorithm DH \
+		-out "${LDAP_TLS_DH_PARAM}" \
+		-pkeyopt dh_paramgen_prime_len:2048
+
+	chmod 600 "${LDAP_TLS_DH_PARAM}"
+	chown ldap:ldap "${LDAP_TLS_DH_PARAM}"
+    fi
+
+    # adapt tls ldif, keep the template untouched for the next start
+    tlsldif=$(mktemp -t slapmodify.XXXXXX)
+    sed -e "s|@LDAP_TLS_CA_CRT_PATH@|${LDAP_TLS_CA_CRT}|g" \
+	-e "s|@LDAP_TLS_CRT_PATH@|${LDAP_TLS_CRT}|g" \
+	-e "s|@LDAP_TLS_KEY_PATH@|${LDAP_TLS_KEY}|g" \
+	-e "s|@LDAP_TLS_DH_PARAM_PATH@|${LDAP_TLS_DH_PARAM}|g" \
+	-e "s|@LDAP_TLS_CIPHER_SUITE@|${LDAP_TLS_CIPHER_SUITE}|g" \
+	-e "s|@LDAP_TLS_VERIFY_CLIENT@|${LDAP_TLS_VERIFY_CLIENT}|g" \
+	/entrypoint/tls/enable.ldif > "${tlsldif}"
+
+    # enforce TLS
+    if [ "${LDAP_TLS_ENFORCE}" = "1" ]; then
+	echo "Enforce TLS..."
+	{ echo; cat /entrypoint/tls/enforce-enable.ldif; } >> "${tlsldif}"
+    fi
+
+    slapmodify -F "${SLAPD_CONF}" -n 0 -l "${tlsldif}" || failed=1
+    rm -f "${tlsldif}"
+    if [ "$failed" ]; then
+	echo "ERROR: updating TLS configuration failed!" >&2
+	exit 1
+    fi
+    chown -R ldap:ldap "${SLAPD_CONF}"
 }
 
 # ldap client config
@@ -491,6 +501,7 @@ if [ "$1" = '/usr/sbin/slapd' ]; then
     init_ldap_url
     init_ldaps_url
     init_slapd
+    setup_tls
     setup_ldap_conf
 
     echo "Starting OpenLDAP server"
