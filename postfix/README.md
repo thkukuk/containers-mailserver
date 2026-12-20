@@ -46,7 +46,7 @@ In all examples, `podman` can be replaced directly with `docker`.
 - `MYDESTINATION`	List of domains for which mails are delivered locally instead of forwarding to another machine.
 - `NULLCLIENT=[0|1]`	Don't accept any mails locally but relay them to a remote host. Ignored if `MYDESTINATION` is set. The default is `1`.
 - `SMTP_TLS_SECURITY_LEVEL`	SMTP TLS security level. The default is `may`.
-- `LMTP=host`           Host on which the lmtp service is running. This will disable the usage of the vmail user account.
+- `LMTP=host[:port]`    Host (and optional port, default `24`) on which the LMTP service is running. Mails for virtual mailboxes (`VIRTUAL_MBOX=1`) or for `MYDESTINATION` are delivered via LMTP. This disables the usage of the vmail user account.
 - `MESSAGE_SIZE_LIMIT`	Maximum size in bytes of a message, including envelope information (postfix's `message_size_limit`). E.g. use `52428800` to allow messages up to 50MB. The postfix default is `10240000` (~10MB). Setting this also raises `mailbox_size_limit` to unlimited (unless `MAILBOX_SIZE_LIMIT` is set), since postfix requires `mailbox_size_limit` to be `0` or `>= message_size_limit`.
 - `MAILBOX_SIZE_LIMIT`	Maximum size in bytes of a mailbox/queue file (postfix's `mailbox_size_limit`). Use `0` for unlimited.
 
@@ -177,3 +177,18 @@ on which such a service is running:
 ```sh
 podman run -d --rm --name postfix -p 25:25 -e MYDESTINATION=example.com -e LMTP=lmtp.example.com registry.opensuse.org/opensuse/postfix:latest
 ```
+
+The port defaults to `24`, another port can be specified with
+`LMTP=lmtp.example.com:2424`.
+
+With `VIRTUAL_MBOX=1`, mails for the virtual domains are delivered via LMTP
+(`virtual_transport`). The virtual users from environment variables, files or
+LDAP are still used to reject unknown recipients.
+
+Without `VIRTUAL_MBOX=1`, mails for the domains listed in `MYDESTINATION` are
+delivered via LMTP (`mailbox_transport` and `fallback_transport`), after
+`/etc/aliases` has been applied. Since the users only exist on the LMTP
+server, `local_recipient_maps` is cleared: postfix accepts mails for any
+recipient of these domains and the LMTP server decides if the recipient
+exists. Mails for unknown recipients will be bounced afterwards, so prefer
+`VIRTUAL_MBOX=1` with a list of valid users if possible.
